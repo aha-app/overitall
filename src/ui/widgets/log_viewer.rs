@@ -13,7 +13,6 @@ use crate::ui::ansi_cache::{AnsiCache, AnsiCacheKey};
 use crate::ui::app::App;
 use crate::ui::batch_cache::BatchCacheKey;
 use crate::ui::display_state::TimestampMode;
-use crate::ui::filter::FilterType;
 
 /// Calculate the display width of a log line (without ANSI codes)
 fn calculate_line_width(log: &LogLine, timestamp_mode: TimestampMode, is_compact: bool) -> usize {
@@ -64,90 +63,8 @@ pub fn draw_log_viewer(
         logs
     };
 
-    // Apply filters to logs
-    let mut filtered_logs: Vec<&LogLine> = if app.filters.filters.is_empty() {
-        // No filters, show all logs
-        logs_vec
-    } else {
-        logs_vec.into_iter()
-            .filter(|log| {
-                let line_lower = log.line_lowercase();
-
-                // Check exclude filters first (if any match, reject the line)
-                for filter in &app.filters.filters {
-                    if matches!(filter.filter_type, FilterType::Exclude) {
-                        if filter.matches_lowercase(line_lower) {
-                            return false; // Excluded
-                        }
-                    }
-                }
-
-                // Check include filters (if any exist, at least one must match)
-                let include_filters: Vec<_> = app
-                    .filters
-                    .filters
-                    .iter()
-                    .filter(|f| matches!(f.filter_type, FilterType::Include))
-                    .collect();
-
-                if include_filters.is_empty() {
-                    return true; // No include filters, line passes
-                }
-
-                // At least one include filter must match
-                include_filters.iter().any(|filter| filter.matches_lowercase(line_lower))
-            })
-            .collect()
-    };
-
-    // Apply search filter if active (temporary filter)
-    // Skip search filter in batch view mode - batch view shows raw batch content
-    let active_search_pattern = if app.batch.batch_view_mode {
-        // In batch view, show raw logs without search filtering
-        ""
-    } else if app.input.search_mode && !app.input.input.is_empty() {
-        &app.input.input
-    } else if !app.input.search_pattern.is_empty() {
-        &app.input.search_pattern
-    } else {
-        ""
-    };
-
-    if !active_search_pattern.is_empty() {
-        let pattern_lower = active_search_pattern.to_lowercase();
-        filtered_logs = filtered_logs
-            .into_iter()
-            .filter(|log| log.line_lowercase().contains(&pattern_lower))
-            .collect();
-    }
-
-    // Apply process visibility filter
-    filtered_logs.retain(|log| {
-        !app.filters.hidden_processes.contains(log.source.process_name())
-    });
-
-    // Apply trace filter mode if active
-    if app.trace.trace_filter_mode {
-        if let (Some(trace_id), Some(start), Some(end)) = (
-            &app.trace.active_trace_id,
-            app.trace.trace_time_start,
-            app.trace.trace_time_end,
-        ) {
-            // Calculate expanded time window
-            let expanded_start = start - app.trace.trace_expand_before;
-            let expanded_end = end + app.trace.trace_expand_after;
-
-            filtered_logs = filtered_logs
-                .into_iter()
-                .filter(|log| {
-                    // Include if: contains trace ID OR is within expanded time window
-                    let contains_trace = log.line.contains(trace_id.as_str());
-                    let in_time_window = log.arrival_time >= expanded_start && log.arrival_time <= expanded_end;
-                    contains_trace || (in_time_window && (app.trace.trace_expand_before.num_seconds() > 0 || app.trace.trace_expand_after.num_seconds() > 0))
-                })
-                .collect();
-        }
-    }
+    let active_search_pattern = crate::operations::logs::active_search_pattern(app).to_string();
+    let filtered_logs = crate::operations::logs::filter_logs_for_app(logs_vec, app);
 
     let match_count = if !active_search_pattern.is_empty() {
         filtered_logs.len()
@@ -160,7 +77,7 @@ pub fn draw_log_viewer(
         &filtered_logs,
         app.batch.batch_window_ms,
         app.filters.filters.len(),
-        active_search_pattern.to_string(),
+        active_search_pattern.clone(),
         app.filters.hidden_processes.len(),
         app.trace.trace_filter_mode,
         app.navigation.snapshot.is_some(),
@@ -186,29 +103,11 @@ pub fn draw_log_viewer(
     };
 
     // Validate and adjust current_batch if needed
-    let current_batch_validated = if app.batch.batch_view_mode {
-        if let Some(batch_idx) = app.batch.current_batch {
-            if batch_idx < batches.len() {
-                Some(batch_idx)
-            } else {
-                // current_batch is out of bounds, reset to last batch
-                if batches.is_empty() {
-                    None
-                } else {
-                    Some(batches.len() - 1)
-                }
-            }
-        } else {
-            // batch_view_mode is on but no batch selected, default to first
-            if batches.is_empty() {
-                None
-            } else {
-                Some(0)
-            }
-        }
-    } else {
-        None
-    };
+    let current_batch_validated = crate::operations::logs::validate_current_batch(
+        app.batch.batch_view_mode,
+        app.batch.current_batch,
+        batches.len(),
+    );
 
     // Apply batch view mode filtering if enabled
     let (display_logs_source, display_start_in_filtered): (Vec<&LogLine>, usize) = if let Some(batch_idx) = current_batch_validated {
