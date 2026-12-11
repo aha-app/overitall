@@ -1,123 +1,7 @@
 use crate::log::LogLine;
+use crate::operations::logs::get_display_logs;
 use crate::process::ProcessManager;
-use crate::ui::{App, detect_batches_from_logs, FilterType};
-
-/// Get the list of logs to display based on current view mode.
-/// This matches the filtering logic in log_viewer.rs exactly.
-fn get_display_logs(app: &App, manager: &ProcessManager) -> Vec<LogLine> {
-    // Use snapshot if available (frozen/batch mode), otherwise use live buffer
-    let logs_vec: Vec<&LogLine> = if let Some(ref snapshot) = app.navigation.snapshot {
-        snapshot.iter().collect()
-    } else {
-        let mut logs = manager.get_all_logs();
-
-        // If display is frozen (without snapshot), only show logs up to the frozen timestamp
-        if app.navigation.frozen {
-            if let Some(frozen_at) = app.navigation.frozen_at {
-                logs.retain(|log| log.timestamp <= frozen_at);
-            }
-        }
-
-        logs
-    };
-
-    // Apply filters to logs
-    let mut filtered_logs: Vec<&LogLine> = if app.filters.filters.is_empty() {
-        logs_vec
-    } else {
-        logs_vec.into_iter()
-            .filter(|log| {
-                let line_text = &log.line;
-
-                // Check exclude filters first (if any match, reject the line)
-                for filter in &app.filters.filters {
-                    if matches!(filter.filter_type, FilterType::Exclude) {
-                        if filter.matches(line_text) {
-                            return false;
-                        }
-                    }
-                }
-
-                // Check include filters (if any exist, at least one must match)
-                let include_filters: Vec<_> = app
-                    .filters.filters
-                    .iter()
-                    .filter(|f| matches!(f.filter_type, FilterType::Include))
-                    .collect();
-
-                if include_filters.is_empty() {
-                    return true;
-                }
-
-                include_filters.iter().any(|filter| filter.matches(line_text))
-            })
-            .collect()
-    };
-
-    // Apply search filter if active
-    let active_search_pattern = if app.input.search_mode && !app.input.input.is_empty() {
-        &app.input.input
-    } else if !app.input.search_pattern.is_empty() {
-        &app.input.search_pattern
-    } else {
-        ""
-    };
-
-    if !active_search_pattern.is_empty() {
-        let pattern_lower = active_search_pattern.to_lowercase();
-        filtered_logs = filtered_logs
-            .into_iter()
-            .filter(|log| log.line_lowercase().contains(&pattern_lower))
-            .collect();
-    }
-
-    // Apply process visibility filter
-    filtered_logs.retain(|log| {
-        !app.filters.hidden_processes.contains(log.source.process_name())
-    });
-
-    // Apply trace filter mode if active
-    if app.trace.trace_filter_mode {
-        if let (Some(trace_id), Some(start), Some(end)) = (
-            &app.trace.active_trace_id,
-            app.trace.trace_time_start,
-            app.trace.trace_time_end,
-        ) {
-            let expanded_start = start - app.trace.trace_expand_before;
-            let expanded_end = end + app.trace.trace_expand_after;
-
-            filtered_logs = filtered_logs
-                .into_iter()
-                .filter(|log| {
-                    let contains_trace = log.line.contains(trace_id.as_str());
-                    let in_time_window = log.arrival_time >= expanded_start && log.arrival_time <= expanded_end;
-                    contains_trace || (in_time_window && (app.trace.trace_expand_before.num_seconds() > 0 || app.trace.trace_expand_after.num_seconds() > 0))
-                })
-                .collect();
-        }
-    }
-
-    // Detect batches from filtered logs
-    let batches = detect_batches_from_logs(&filtered_logs, app.batch.batch_window_ms);
-
-    // Apply batch view mode filtering if enabled
-    let display_logs: Vec<LogLine> = if app.batch.batch_view_mode {
-        if let Some(batch_idx) = app.batch.current_batch {
-            if !batches.is_empty() && batch_idx < batches.len() {
-                let (start, end) = batches[batch_idx];
-                filtered_logs[start..=end].iter().map(|l| (*l).clone()).collect()
-            } else {
-                filtered_logs.into_iter().cloned().collect()
-            }
-        } else {
-            filtered_logs.into_iter().cloned().collect()
-        }
-    } else {
-        filtered_logs.into_iter().cloned().collect()
-    };
-
-    display_logs
-}
+use crate::ui::App;
 
 /// Find the index of a log line by its ID in the given list.
 fn find_index_by_id(logs: &[LogLine], id: u64) -> Option<usize> {
@@ -595,5 +479,93 @@ mod tests {
         let selected = get_selected_log_ids(&app, &display_logs);
 
         assert_eq!(selected, vec![ids[1], ids[2], ids[3]]);
+    }
+
+    fn make_timed_log(msg: &str, arrival_offset_ms: i64) -> LogLine {
+        use chrono::{Local, TimeZone};
+        let base = Local.with_ymd_and_hms(2024, 12, 10, 12, 0, 0).unwrap();
+        let mut log = LogLine::new_with_time(
+            LogSource::ProcessStdout("web".to_string()),
+            msg.to_string(),
+            base,
+        );
+        log.arrival_time = base + chrono::Duration::milliseconds(arrival_offset_ms);
+        log
+    }
+
+    #[test]
+    fn test_navigation_in_batch_view_ignores_search_pattern() {
+        let mut manager = ProcessManager::new();
+        let l1 = make_timed_log("ERROR one", 0);
+        let l2 = make_timed_log("info two", 20);
+        let l3 = make_timed_log("ERROR three", 40);
+        let (id1, id2, id3) = (l1.id, l2.id, l3.id);
+        manager.add_test_log(l1);
+        manager.add_test_log(l2);
+        manager.add_test_log(l3);
+
+        let mut app = App::new();
+        crate::operations::search::execute_search(&mut app, &manager, "ERROR").unwrap();
+        assert_eq!(select_prev_line(&mut app, &manager), Some(id1));
+
+        crate::operations::batch::focus_batch(&mut app, &manager).unwrap();
+
+        assert_eq!(select_next_line(&mut app, &manager), Some(id2));
+        assert_eq!(select_next_line(&mut app, &manager), Some(id3));
+        assert_eq!(select_next_line(&mut app, &manager), Some(id1));
+        assert_eq!(select_prev_line(&mut app, &manager), Some(id3));
+        assert_eq!(select_prev_line(&mut app, &manager), Some(id2));
+        assert_eq!(select_prev_line(&mut app, &manager), Some(id1));
+    }
+
+    #[test]
+    fn test_navigation_in_batch_view_multi_batch_stays_in_focused_batch() {
+        let mut manager = ProcessManager::new();
+        let b1_a = make_timed_log("info a", 0);
+        let b1_b = make_timed_log("info b", 20);
+        let b2_1 = make_timed_log("ERROR one", 10_000);
+        let b2_2 = make_timed_log("info two", 10_020);
+        let b2_3 = make_timed_log("ERROR three", 10_040);
+        let b3_1 = make_timed_log("ERROR four", 20_000);
+        let (id_b2_1, id_b2_2, id_b2_3, id_b3_1) = (b2_1.id, b2_2.id, b2_3.id, b3_1.id);
+        for log in [b1_a, b1_b, b2_1, b2_2, b2_3, b3_1] {
+            manager.add_test_log(log);
+        }
+
+        let mut app = App::new();
+        crate::operations::search::execute_search(&mut app, &manager, "ERROR").unwrap();
+        assert_eq!(app.navigation.selected_line_id, Some(id_b3_1));
+
+        // Move up from "ERROR four" -> "ERROR three" -> "ERROR one"
+        assert_eq!(select_prev_line(&mut app, &manager), Some(id_b2_3));
+        assert_eq!(select_prev_line(&mut app, &manager), Some(id_b2_1));
+
+        crate::operations::batch::focus_batch(&mut app, &manager).unwrap();
+        assert_eq!(app.batch.current_batch, Some(1));
+
+        // Cycles strictly within Batch 2 and never leaves to Batch 3
+        assert_eq!(select_next_line(&mut app, &manager), Some(id_b2_2));
+        assert_eq!(select_next_line(&mut app, &manager), Some(id_b2_3));
+        assert_eq!(select_next_line(&mut app, &manager), Some(id_b2_1));
+    }
+
+    #[test]
+    fn test_navigation_in_batch_view_out_of_bounds_batch_clamps_to_last() {
+        let mut manager = ProcessManager::new();
+        let b1 = make_timed_log("first batch", 0);
+        let b2_1 = make_timed_log("second batch 1", 10_000);
+        let b2_2 = make_timed_log("second batch 2", 10_020);
+        let (id_b2_1, id_b2_2) = (b2_1.id, b2_2.id);
+        for log in [b1, b2_1, b2_2] {
+            manager.add_test_log(log);
+        }
+
+        let mut app = App::new();
+        app.batch.batch_view_mode = true;
+        app.batch.current_batch = Some(99);
+
+        assert_eq!(select_next_line(&mut app, &manager), Some(id_b2_1));
+        assert_eq!(select_next_line(&mut app, &manager), Some(id_b2_2));
+        assert_eq!(select_next_line(&mut app, &manager), Some(id_b2_1));
     }
 }

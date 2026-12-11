@@ -1,126 +1,9 @@
 use crate::command::GotoTarget;
 use crate::log::LogLine;
+use crate::operations::logs::get_display_logs;
 use crate::process::ProcessManager;
-use crate::ui::{App, FilterType, detect_batches_from_logs};
+use crate::ui::App;
 use chrono::NaiveTime;
-
-/// Get the list of logs to display based on current view mode.
-/// This matches the filtering logic in log_viewer.rs exactly.
-fn get_display_logs(app: &App, manager: &ProcessManager) -> Vec<LogLine> {
-    // Use snapshot if available (frozen/batch mode), otherwise use live buffer
-    let logs_vec: Vec<&LogLine> = if let Some(ref snapshot) = app.navigation.snapshot {
-        snapshot.iter().collect()
-    } else {
-        let mut logs = manager.get_all_logs();
-
-        // If display is frozen (without snapshot), only show logs up to the frozen timestamp
-        if app.navigation.frozen {
-            if let Some(frozen_at) = app.navigation.frozen_at {
-                logs.retain(|log| log.timestamp <= frozen_at);
-            }
-        }
-
-        logs
-    };
-
-    // Apply filters to logs
-    let mut filtered_logs: Vec<&LogLine> = if app.filters.filters.is_empty() {
-        logs_vec
-    } else {
-        logs_vec.into_iter()
-            .filter(|log| {
-                let line_text = &log.line;
-
-                // Check exclude filters first (if any match, reject the line)
-                for filter in &app.filters.filters {
-                    if matches!(filter.filter_type, FilterType::Exclude) {
-                        if filter.matches(line_text) {
-                            return false;
-                        }
-                    }
-                }
-
-                // Check include filters (if any exist, at least one must match)
-                let include_filters: Vec<_> = app
-                    .filters
-                    .filters
-                    .iter()
-                    .filter(|f| matches!(f.filter_type, FilterType::Include))
-                    .collect();
-
-                if include_filters.is_empty() {
-                    return true;
-                }
-
-                include_filters.iter().any(|filter| filter.matches(line_text))
-            })
-            .collect()
-    };
-
-    // Apply search filter if active
-    let active_search_pattern = if app.input.search_mode && !app.input.input.is_empty() {
-        &app.input.input
-    } else if !app.input.search_pattern.is_empty() {
-        &app.input.search_pattern
-    } else {
-        ""
-    };
-
-    if !active_search_pattern.is_empty() {
-        let pattern_lower = active_search_pattern.to_lowercase();
-        filtered_logs = filtered_logs
-            .into_iter()
-            .filter(|log| log.line_lowercase().contains(&pattern_lower))
-            .collect();
-    }
-
-    // Apply process visibility filter
-    filtered_logs.retain(|log| {
-        !app.filters.hidden_processes.contains(log.source.process_name())
-    });
-
-    // Apply trace filter mode if active
-    if app.trace.trace_filter_mode {
-        if let (Some(trace_id), Some(start), Some(end)) = (
-            &app.trace.active_trace_id,
-            app.trace.trace_time_start,
-            app.trace.trace_time_end,
-        ) {
-            let expanded_start = start - app.trace.trace_expand_before;
-            let expanded_end = end + app.trace.trace_expand_after;
-
-            filtered_logs = filtered_logs
-                .into_iter()
-                .filter(|log| {
-                    let contains_trace = log.line.contains(trace_id.as_str());
-                    let in_time_window = log.arrival_time >= expanded_start && log.arrival_time <= expanded_end;
-                    contains_trace || (in_time_window && (app.trace.trace_expand_before.num_seconds() > 0 || app.trace.trace_expand_after.num_seconds() > 0))
-                })
-                .collect();
-        }
-    }
-
-    // Detect batches from filtered logs
-    let batches = detect_batches_from_logs(&filtered_logs, app.batch.batch_window_ms);
-
-    // Apply batch view mode filtering if enabled
-    let display_logs: Vec<LogLine> = if app.batch.batch_view_mode {
-        if let Some(batch_idx) = app.batch.current_batch {
-            if !batches.is_empty() && batch_idx < batches.len() {
-                let (start, end) = batches[batch_idx];
-                filtered_logs[start..=end].iter().map(|l| (*l).clone()).collect()
-            } else {
-                filtered_logs.into_iter().cloned().collect()
-            }
-        } else {
-            filtered_logs.into_iter().cloned().collect()
-        }
-    } else {
-        filtered_logs.into_iter().cloned().collect()
-    };
-
-    display_logs
-}
 
 /// Navigate to a specific timestamp in the log view.
 /// Returns Ok with a status message, or Err with an error message.
@@ -299,5 +182,59 @@ mod tests {
 
         let result = find_by_absolute_time(&logs, 10, 0, Some(30));
         assert_eq!(result, Some(1));
+    }
+
+    #[test]
+    fn test_goto_timestamp_in_batch_view_ignores_search_pattern() {
+        use chrono::TimeZone;
+
+        let mut manager = ProcessManager::new();
+        let base = Local.with_ymd_and_hms(2024, 12, 10, 12, 0, 0).unwrap();
+
+        let mut l1 = LogLine::new_with_time(
+            LogSource::ProcessStdout("web".to_string()),
+            "ERROR one".to_string(),
+            base,
+        );
+        l1.arrival_time = base;
+
+        let mut l2 = LogLine::new_with_time(
+            LogSource::ProcessStdout("web".to_string()),
+            "info two".to_string(),
+            base + chrono::Duration::seconds(1),
+        );
+        l2.arrival_time = base + chrono::Duration::milliseconds(20);
+
+        let mut l3 = LogLine::new_with_time(
+            LogSource::ProcessStdout("web".to_string()),
+            "ERROR three".to_string(),
+            base + chrono::Duration::seconds(2),
+        );
+        l3.arrival_time = base + chrono::Duration::milliseconds(40);
+
+        let (id2, id3) = (l2.id, l3.id);
+        manager.add_test_log(l1);
+        manager.add_test_log(l2);
+        manager.add_test_log(l3);
+
+        let mut app = App::new();
+        crate::operations::search::execute_search(&mut app, &manager, "ERROR").unwrap();
+        crate::operations::batch::focus_batch(&mut app, &manager).unwrap();
+
+        let res = goto_timestamp(
+            &mut app,
+            &manager,
+            GotoTarget::AbsoluteTime {
+                hour: 12,
+                minute: 0,
+                second: Some(1),
+            },
+        );
+        assert!(res.is_ok());
+        assert_eq!(app.navigation.selected_line_id, Some(id2));
+
+        let rel_res = goto_timestamp(&mut app, &manager, GotoTarget::RelativeTime { seconds: 1 });
+        assert!(rel_res.is_ok());
+        assert_eq!(app.navigation.selected_line_id, Some(id3));
     }
 }
