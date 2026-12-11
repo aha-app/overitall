@@ -67,7 +67,7 @@ fn test_snapshot_single_batch_no_separators() {
 #[test]
 fn test_batch_view_after_search_navigation_and_expanded_view() {
     let mut manager = overitall::process::ProcessManager::new();
-    manager.add_process("web".to_string(), "ruby web.rb".to_string(), None, None, None);
+    manager.add_process("web".to_string(), "ruby web.rb".to_string(), None, None, None, None);
 
     let base_time = Local.with_ymd_and_hms(2024, 12, 10, 12, 0, 0).unwrap();
     let make_log = |msg: &str, ts_offset_s: i64, arrival_offset_ms: i64| {
