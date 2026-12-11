@@ -1,26 +1,26 @@
 class Oit < Formula
   desc "TUI combining process management and log viewing"
   homepage "https://github.com/aha-app/overitall"
-  version "1.0.9"
+  version "1.0.10"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?
       url "https://github.com/aha-app/overitall/releases/download/v#{version}/oit-macos-arm64.tar.gz"
-      sha256 "f19b54f6873726f7fecfee665b443825701aed415f27267d04be172917c9fae0" # macos-arm64
+      sha256 "e2c4da3e14cca7fb1376da7daa61c43d8f537ed711e54135d587ea1f06de42e8" # macos-arm64
     else
       url "https://github.com/aha-app/overitall/releases/download/v#{version}/oit-macos-x86_64.tar.gz"
-      sha256 "d60ee0d5a727a0c71e1943700dcc349ac7ddc4a990e6d68ee565cc6984f8007d" # macos-x86_64
+      sha256 "914a025176e4b510958cfcbf8a3057ccc48599dd0b5e796fe470df36e93605cc" # macos-x86_64
     end
   end
 
   on_linux do
     if Hardware::CPU.arm?
       url "https://github.com/aha-app/overitall/releases/download/v#{version}/oit-linux-arm64.tar.gz"
-      sha256 "d06a1d0acd934e55ebda0108bfcf6ffeb15344701f13d101e06aaff7ad65e211" # linux-arm64
+      sha256 "9f12ddf1c477dd87aac3d95b02acad35a2a320b40f889ab5d0239dd5b631b494" # linux-arm64
     else
       url "https://github.com/aha-app/overitall/releases/download/v#{version}/oit-linux-x86_64.tar.gz"
-      sha256 "365cd108cbbbe2c688ff75bcf70f5d5b6e731216964985983fa8ed839a20ad3e" # linux-x86_64
+      sha256 "2beabf80251a2d04f28a36d8e68d1dd514df178ca5c4e76b85855cfb7a687359" # linux-x86_64
     end
   end
 
