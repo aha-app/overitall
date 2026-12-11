@@ -1,3 +1,5 @@
+use chrono::{DateTime, Local};
+
 use crate::log::LogLine;
 use crate::process::ProcessManager;
 use crate::ui::{self, App, Filter, FilterType};
@@ -42,9 +44,28 @@ impl FilteredLogs {
 pub struct DisplayLogsView<'a> {
     pub logs: Vec<&'a LogLine>,
     pub batches: Vec<(usize, usize)>,
-    #[allow(dead_code)]
     pub current_batch: Option<usize>,
     pub display_start_in_filtered: usize,
+}
+
+/// Source candidate logs from the active snapshot or the live buffer (respecting freeze timestamp).
+pub fn source_logs<'a>(
+    snapshot: Option<&'a [LogLine]>,
+    frozen: bool,
+    frozen_at: Option<DateTime<Local>>,
+    manager: &'a ProcessManager,
+) -> Vec<&'a LogLine> {
+    if let Some(snapshot) = snapshot {
+        snapshot.iter().collect()
+    } else {
+        let mut logs = manager.get_all_logs();
+        if frozen {
+            if let Some(frozen_at) = frozen_at {
+                logs.retain(|log| log.timestamp <= frozen_at);
+            }
+        }
+        logs
+    }
 }
 
 /// Return the search pattern applied to the log list, skipping search in batch view mode.
@@ -146,17 +167,12 @@ pub fn filter_logs_for_app<'a>(logs_vec: Vec<&'a LogLine>, app: &App) -> Vec<&'a
 
 /// Build the filtered display logs and batch slice matching `draw_log_viewer`.
 pub fn get_display_logs_view<'a>(app: &'a App, manager: &'a ProcessManager) -> DisplayLogsView<'a> {
-    let logs_vec: Vec<&LogLine> = if let Some(ref snapshot) = app.navigation.snapshot {
-        snapshot.iter().collect()
-    } else {
-        let mut logs = manager.get_all_logs();
-        if app.navigation.frozen {
-            if let Some(frozen_at) = app.navigation.frozen_at {
-                logs.retain(|log| log.timestamp <= frozen_at);
-            }
-        }
-        logs
-    };
+    let logs_vec = source_logs(
+        app.navigation.snapshot.as_deref(),
+        app.navigation.frozen,
+        app.navigation.frozen_at,
+        manager,
+    );
 
     let filtered_logs = filter_logs_for_app(logs_vec, app);
     let batches = ui::detect_batches_from_logs(&filtered_logs, app.batch.batch_window_ms);
@@ -185,4 +201,38 @@ pub fn get_display_logs(app: &App, manager: &ProcessManager) -> Vec<LogLine> {
         .into_iter()
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_current_batch() {
+        assert_eq!(validate_current_batch(false, Some(0), 3), None);
+        assert_eq!(validate_current_batch(true, Some(0), 0), None);
+        assert_eq!(validate_current_batch(true, None, 3), Some(0));
+        assert_eq!(validate_current_batch(true, Some(1), 3), Some(1));
+        assert_eq!(validate_current_batch(true, Some(5), 3), Some(2));
+    }
+
+    #[test]
+    fn test_active_search_pattern() {
+        let mut app = App::new();
+        assert_eq!(active_search_pattern(&app), "");
+
+        app.input.search_pattern = "saved".to_string();
+        assert_eq!(active_search_pattern(&app), "saved");
+
+        app.input.search_mode = true;
+        app.input.input = "live".to_string();
+        assert_eq!(active_search_pattern(&app), "live");
+
+        // Batch view suspends both live and saved search patterns
+        app.batch.batch_view_mode = true;
+        assert_eq!(active_search_pattern(&app), "");
+
+        app.input.search_mode = false;
+        assert_eq!(active_search_pattern(&app), "");
+    }
 }

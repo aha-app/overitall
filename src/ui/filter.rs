@@ -29,12 +29,6 @@ impl Filter {
         }
     }
 
-    /// Check if a line matches the filter (calls to_lowercase() on line)
-    /// For better performance, use matches_lowercase() with pre-computed lowercase
-    pub fn matches(&self, line: &str) -> bool {
-        self.matches_lowercase(&line.to_lowercase())
-    }
-
     /// Check if a pre-computed lowercase line matches the filter (no allocation)
     pub fn matches_lowercase(&self, line_lowercase: &str) -> bool {
         if self.is_regex {

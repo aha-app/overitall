@@ -47,21 +47,12 @@ pub fn draw_log_viewer(
     manager: &ProcessManager,
     app: &mut App,
 ) {
-    // Use snapshot if available (frozen/batch mode), otherwise use live buffer
-    let logs_vec: Vec<&LogLine> = if let Some(ref snapshot) = app.navigation.snapshot {
-        snapshot.iter().collect()
-    } else {
-        let mut logs = manager.get_all_logs();
-
-        // If display is frozen (without snapshot), only show logs up to the frozen timestamp
-        if app.navigation.frozen {
-            if let Some(frozen_at) = app.navigation.frozen_at {
-                logs.retain(|log| log.timestamp <= frozen_at);
-            }
-        }
-
-        logs
-    };
+    let logs_vec = crate::operations::logs::source_logs(
+        app.navigation.snapshot.as_deref(),
+        app.navigation.frozen,
+        app.navigation.frozen_at,
+        manager,
+    );
 
     let active_search_pattern = crate::operations::logs::active_search_pattern(app).to_string();
     let filtered_logs = crate::operations::logs::filter_logs_for_app(logs_vec, app);
@@ -111,16 +102,10 @@ pub fn draw_log_viewer(
 
     // Apply batch view mode filtering if enabled
     let (display_logs_source, display_start_in_filtered): (Vec<&LogLine>, usize) = if let Some(batch_idx) = current_batch_validated {
-        if !batches.is_empty() && batch_idx < batches.len() {
-            let (start, end) = batches[batch_idx];
-            let line_count = end - start + 1;
-            // Update cached batch info for status bar
-            app.cache.cached_batch_info = Some((batch_idx, batches.len(), line_count));
-            (filtered_logs[start..=end].to_vec(), start)
-        } else {
-            app.cache.cached_batch_info = None;
-            (filtered_logs, 0)
-        }
+        let (start, end) = batches[batch_idx];
+        let line_count = end - start + 1;
+        app.cache.cached_batch_info = Some((batch_idx, batches.len(), line_count));
+        (filtered_logs[start..=end].to_vec(), start)
     } else {
         app.cache.cached_batch_info = None;
         (filtered_logs, 0)

@@ -36,17 +36,18 @@ fn get_selected_log_context<'a>(
         .enumerate()
         .find(|(_, log)| log.id == selected_line_id)?;
 
-    // Map selected index back to filtered_logs so batch_num reflects the overall batch index
-    let filtered_idx = view.display_start_in_filtered + selected_idx;
-    let batch_num = if !view.batches.is_empty() {
-        view.batches
-            .iter()
-            .enumerate()
-            .find(|(_, (start, end))| filtered_idx >= *start && filtered_idx <= *end)
-            .map(|(batch_idx, _)| batch_idx + 1)
-    } else {
-        None
-    };
+    let batch_num = view.current_batch.map(|idx| idx + 1).or_else(|| {
+        if !view.batches.is_empty() {
+            let filtered_idx = view.display_start_in_filtered + selected_idx;
+            view.batches
+                .iter()
+                .enumerate()
+                .find(|(_, (start, end))| filtered_idx >= *start && filtered_idx <= *end)
+                .map(|(batch_idx, _)| batch_idx + 1)
+        } else {
+            None
+        }
+    });
 
     Some(ExpandedLineContext {
         log: selected_log,
